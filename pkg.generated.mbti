@@ -2,10 +2,80 @@
 package "bzcz-code/csv-tidy"
 
 // Values
+pub fn clean_csv(String, CleanConfig) -> CleanResult
+
+pub fn clean_csv_text(CleanResult) -> String
+
+pub fn format_amount_cents(Int64) -> String
+
+pub fn normalize_amount(String) -> String?
+
+pub fn normalize_date(String) -> String?
+
+pub fn parse_amount_cents(String) -> Int64?
+
+pub fn parse_csv(String) -> Array[Array[String]]
+
+pub fn rejected_csv_text(CleanResult) -> String
+
+pub fn render_csv(Array[Array[String]]) -> String
+
+pub fn report_json(CleanResult) -> String
+
+pub fn trim_field(String) -> String
 
 // Errors
 
 // Types and methods
+#derive(Eq)
+pub(all) struct Change {
+  row : Int32
+  column : String
+  old_value : String
+  new_value : String
+  rule : String
+  reason : String
+}
+
+#derive(Eq)
+pub(all) struct CleanConfig {
+  key_column : Int32
+  date_columns : Array[Int32]
+  amount_columns : Array[Int32]
+}
+
+#derive(Eq)
+pub(all) struct CleanResult {
+  header : Array[String]
+  clean : Array[CleanRow]
+  rejected : Array[RejectedRow]
+  report : Report
+}
+
+#derive(Eq)
+pub(all) struct CleanRow {
+  row : Int32
+  source_rows : Array[Int32]
+  fields : Array[String]
+}
+
+#derive(Eq)
+pub(all) struct RejectedRow {
+  row : Int32
+  fields : Array[String]
+  code : String
+  reason : String
+}
+
+#derive(Eq)
+pub(all) struct Report {
+  input_rows : Int32
+  clean_rows : Int32
+  merged_rows : Int32
+  rejected_rows : Int32
+  changes : Array[Change]
+  notes : Array[String]
+}
 
 // Type aliases
 
