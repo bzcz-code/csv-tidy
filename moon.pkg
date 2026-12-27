@@ -1,3 +1,7 @@
 import {
+  "moonbitlang/core/hashmap",
+}
+
+import {
   "bzcz-code/csv-tidy" @csv_tidy,
 } for "test"

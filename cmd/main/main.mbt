@@ -46,6 +46,7 @@ fn demo() -> Unit {
     key_column: 0,
     date_columns: [1],
     amount_columns: [2],
+    strict_safe_mode: true,
   }
   let result = @csv_tidy.clean_csv(input, config)
   println("== clean.csv ==")
@@ -145,6 +146,7 @@ async fn main {
     key_column,
     date_columns,
     amount_columns,
+    strict_safe_mode: true,
   }
   let result = @csv_tidy.clean_csv(content, config)
   @fs.mkdir(out_dir, recursive=true, allow_existing=true) catch {

@@ -1,6 +1,11 @@
 ///|
 fn orders_config() -> @csv_tidy.CleanConfig {
-  { key_column: 0, date_columns: [1], amount_columns: [2], }
+  {
+    key_column: 0,
+    date_columns: [1],
+    amount_columns: [2],
+    strict_safe_mode: true,
+  }
 }
 
 ///|

@@ -27,7 +27,8 @@ pub(all) struct Change {
 pub(all) struct RejectedRow {
   row : Int32
   fields : Array[String]
-  code : String
+  code : String // first error code, kept for compatibility
+  codes : Array[String] // every error code that applies to this row
   reason : String
 }
 
@@ -61,6 +62,7 @@ pub(all) struct CleanResult {
   clean : Array[CleanRow]
   rejected : Array[RejectedRow]
   report : Report
+  error : String // non-empty: cleaning aborted (parse/config error), no output
 }
 
 ///|
@@ -71,6 +73,10 @@ pub(all) struct CleanConfig {
   key_column : Int32
   date_columns : Array[Int32]
   amount_columns : Array[Int32]
+  // Strict safe mode (recommended, on in examples): if any record of a
+  // primary key is invalid, the whole key group goes to manual review
+  // instead of auto-merging the valid records.
+  strict_safe_mode : Bool
 }
 
 ///|
@@ -90,69 +96,116 @@ pub fn trim_field(s : String) -> String {
 }
 
 ///|
-/// Minimal RFC 4180 CSV parser: quoted fields, embedded commas/newlines,
-/// doubled-quote escapes, CRLF and a leading BOM. Blank lines are skipped.
-/// No third-party dependency (license safety).
-pub fn parse_csv(input : String) -> Array[Array[String]] {
+/// Strict RFC 4180 CSV parser. Returns Err (with physical line number)
+/// instead of guessing when field boundaries are ambiguous:
+/// - unterminated quoted field (would otherwise swallow following rows);
+/// - a quote inside an unquoted field;
+/// - extra characters after a closing quote.
+/// Quoted fields, embedded commas/newlines, doubled-quote escapes, CRLF
+/// and a leading BOM are supported. Truly blank lines are skipped, but an
+/// explicit empty quoted field (`""`) is kept as a real row.
+pub fn try_parse_csv(input : String) -> Result[Array[Array[String]], String] {
   let chars = input.to_array()
   let rows : Array[Array[String]] = []
   let mut row : Array[String] = []
   let mut field : Array[Char] = []
-  let mut in_quotes = false
-  let mut field_started = false
+  // state: 0 field start, 1 unquoted, 2 in quotes, 3 after closing quote
+  let mut state = 0
+  let mut row_touched = false
+  let mut line = 1
   let mut i = 0
   if chars.length() > 0 && chars[0] == '\u{FEFF}' {
     i = 1
   }
   while i < chars.length() {
     let c = chars[i]
-    if in_quotes {
+    if state == 2 {
       if c == '"' {
         if i + 1 < chars.length() && chars[i + 1] == '"' {
           field.push('"')
           i += 2
         } else {
-          in_quotes = false
+          state = 3
           i += 1
         }
       } else {
+        if c == '\n' {
+          line += 1
+        }
         field.push(c)
         i += 1
       }
-    } else if c == '"' && !field_started {
-      in_quotes = true
-      field_started = true
-      i += 1
     } else if c == ',' {
-      row.push(String::from_array(field[:]))
-      field = []
-      field_started = false
-      i += 1
+      if state == 3 || state == 1 || state == 0 {
+        row.push(String::from_array(field[:]))
+        field = []
+        state = 0
+        row_touched = true
+        i += 1
+      }
     } else if c == '\r' || c == '\n' {
       if c == '\r' && i + 1 < chars.length() && chars[i + 1] == '\n' {
         i += 1
       }
-      row.push(String::from_array(field[:]))
-      field = []
-      field_started = false
-      if !(row.length() == 1 && row[0] == "") {
+      if row_touched || state != 0 || row.length() > 0 {
+        row.push(String::from_array(field[:]))
         rows.push(row)
       }
       row = []
+      field = []
+      state = 0
+      row_touched = false
+      line += 1
       i += 1
+    } else if c == '"' {
+      if state == 0 {
+        state = 2
+        row_touched = true
+        i += 1
+      } else {
+        return Err(
+          "CSV 解析错误（第 " +
+          line.to_string() +
+          " 行）: 未加引号的字段中出现引号，无法确定字段边界",
+        )
+      }
     } else {
+      if state == 3 {
+        return Err(
+          "CSV 解析错误（第 " +
+          line.to_string() +
+          " 行）: 闭合引号后出现额外字符，无法确定字段边界",
+        )
+      }
       field.push(c)
-      field_started = true
+      state = 1
+      row_touched = true
       i += 1
     }
   }
-  if field_started || field.length() > 0 || row.length() > 0 {
-    row.push(String::from_array(field[:]))
-    if !(row.length() == 1 && row[0] == "") {
-      rows.push(row)
-    }
+  if state == 2 {
+    return Err(
+      "CSV 解析错误（第 " +
+      line.to_string() +
+      " 行）: 引号未闭合，后续行边界无法确定，已终止清洗",
+    )
   }
-  rows
+  if row_touched || state != 0 || row.length() > 0 {
+    row.push(String::from_array(field[:]))
+    rows.push(row)
+  }
+  Ok(rows)
+}
+
+///|
+/// Convenience wrapper over `try_parse_csv`: returns an empty array on a
+/// parse error. Prefer `try_parse_csv` (or `clean_csv`, which reports the
+/// error in `CleanResult.error`) when silent data loss would matter.
+pub fn parse_csv(input : String) -> Array[Array[String]] {
+  match try_parse_csv(input) {
+    Ok(rows) => rows
+    Err(_) => []
+  }
 }
 
 ///|
@@ -172,7 +225,9 @@ fn days_in_month(y : Int32, m : Int32) -> Int32 {
 
 ///|
 fn parse_uint(chars : Array[Char], start : Int32, end : Int32) -> Int32? {
-  if start >= end {
+  // At most 4 digits (a year): longer segments are rejected before any
+  // accumulation, so absurd inputs cannot overflow Int32.
+  if start >= end || end - start > 4 {
     return None
   }
   let mut v = 0
@@ -205,6 +260,7 @@ pub fn normalize_date(raw : String) -> String? {
   let s = trim_field(raw)
   let chars = s.to_array()
   let parts : Array[Int32] = []
+  let part_lens : Array[Int32] = []
   let mut start = 0
   let mut i = 0
   let seps : Array[Char] = []
@@ -216,7 +272,10 @@ pub fn normalize_date(raw : String) -> String? {
       chars[i] == '月' ||
       chars[i] == '日' {
       match parse_uint(chars, start, i) {
-        Some(v) => parts.push(v)
+        Some(v) => {
+          parts.push(v)
+          part_lens.push(i - start)
+        }
         None =>
           if !(i == chars.length() &&
             start == i &&
@@ -233,6 +292,10 @@ pub fn normalize_date(raw : String) -> String? {
     i += 1
   }
   if parts.length() != 3 {
+    return None
+  }
+  // Year must be exactly 4 digits; month/day 1-2 digits.
+  if part_lens[0] != 4 || part_lens[1] > 2 || part_lens[2] > 2 {
     return None
   }
   let style_ok = (
@@ -289,6 +352,11 @@ pub fn parse_amount_cents(raw : String) -> Int64? {
   let int_digits : Array[Char] = []
   let frac_digits : Array[Char] = []
   let mut seen_dot = false
+  // Thousands grouping: first group 1-3 digits, every later group
+  // exactly 3. `1,23`, `1,2,3.45`, `12,34,567` are invalid amounts,
+  // not numbers with commas silently removed.
+  let mut seen_comma = false
+  let mut group_len = 0
   let mut i = 0
   while i < chars.length() {
     let c = chars[i]
@@ -297,19 +365,33 @@ pub fn parse_amount_cents(raw : String) -> Int64? {
         frac_digits.push(c)
       } else {
         int_digits.push(c)
+        group_len += 1
       }
     } else if c == ',' && !seen_dot {
-      if int_digits.length() == 0 ||
-        i + 1 >= chars.length() ||
-        !is_digit(chars[i + 1]) {
+      if group_len == 0 || i + 1 >= chars.length() || !is_digit(chars[i + 1]) {
         return None
       }
+      if seen_comma {
+        if group_len != 3 {
+          return None
+        }
+      } else if group_len > 3 {
+        return None
+      }
+      seen_comma = true
+      group_len = 0
     } else if c == '.' && !seen_dot {
+      if seen_comma && group_len != 3 {
+        return None
+      }
       seen_dot = true
     } else {
       return None
     }
     i += 1
+  }
+  if seen_comma && !seen_dot && group_len != 3 {
+    return None
   }
   if int_digits.length() == 0 || frac_digits.length() > 2 {
     return None
