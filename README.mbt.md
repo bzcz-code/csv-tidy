@@ -29,33 +29,40 @@ moon add bzcz-code/csv-tidy
 
 ## 使用
 
+在你的 `moon.pkg` 中 `import { "bzcz-code/csv-tidy" @csv_tidy }` 后：
+
 ```moonbit nocheck
 ///|
-let config : @csv_tidy.CleanConfig = {
-  key_column: 0, // 主键列（0 起）
-  date_columns: [1], // 日期列
-  amount_columns: [2], // 金额列
+fn main {
+  let input = "订单号,下单日期,金额\n" +
+    "000123,2026/12/27,\"￥1,299.00\"\n" +
+    "000123,2026-12-27,1299.00\n"
+  let config : @csv_tidy.CleanConfig = {
+    key_column: 0, // 主键列（0 起）
+    date_columns: [1], // 日期列
+    amount_columns: [2], // 金额列
+    strict_safe_mode: true, // 主键含非法记录时整组进人工复核
+  }
+  let result = @csv_tidy.clean_csv(input, config)
+  if result.error != "" {
+    println("清洗中止: " + result.error) // 解析/配置错误，无部分输出
+    return
+  }
+  println(@csv_tidy.clean_csv_text(result)) // clean.csv
+  println(@csv_tidy.rejected_csv_text(result)) // rejected.csv（含原因码）
+  println(@csv_tidy.report_json(result)) // report.json（逐格追踪）
 }
-
-///|
-let result = @csv_tidy.clean_csv(input, config)
-
-///|
-let clean = @csv_tidy.clean_csv_text(result) // clean.csv
-
-///|
-let rejected = @csv_tidy.rejected_csv_text(result) // rejected.csv（含原因码）
-
-///|
-let report = @csv_tidy.report_json(result) // report.json（逐格追踪）
 ```
 
-单点 API：`parse_csv`、`normalize_date`、`parse_amount_cents`、
+单点 API：`try_parse_csv`（严格解析，未闭合引号等返回 Err）、
+`parse_csv`、`normalize_date`、`parse_amount_cents`、
 `format_amount_cents`、`normalize_amount`、`render_csv`。
+一行可带多个错误码（`RejectedRow.codes`，如
+`invalid_date+invalid_amount`）。
 
 ## 命令行工具
 
-无参数运行内置四行订单演示；带参数清洗真实文件，输出
+无参数运行内置五行订单演示；带参数清洗真实文件，输出
 `clean.csv` / `rejected.csv` / `report.json` 到指定目录：
 
 ```bash
@@ -65,7 +72,11 @@ moon run cmd/main -- testdata/orders.csv \
 
 - `--key` 必填，主键列名（按表头匹配）；`--date` / `--amount` 可重复
   指定多列；`--out` 默认当前目录，不存在会自动创建。
-- 列名不存在、文件读不了会报错退出（退出码非 0），不会写半成品。
+- 安全写入：输入文件不能与任一输出同路径；已有结果默认不覆盖，
+  `--force` 才覆盖；三件套先写临时目录、全成功才发布，失败回滚，
+  原文件不动。`--no-strict` 关闭严格安全模式（默认开启）。
+- 列名不存在、同名表头、角色重叠（主键同时是日期/金额列）、文件读不了、
+  引号未闭合等会报错退出（退出码非 0），不会写半成品。
 - CLI 仅支持 wasm / native 目标（文件 IO 依赖 async/fs）。
 
 真实场景演示（`testdata/orders.csv`，8 行电商订单，实测输出）：
@@ -93,7 +104,7 @@ moon run cmd/main -- testdata/orders.csv \
 
 ## 示例
 
-`moon run cmd/main` 运行四行订单场景：`000123` 两行规范化后一致安全合并；
+`moon run cmd/main` 运行五行订单场景：`000123` 两行规范化后一致安全合并；
 `000124` 两行金额冲突整组保留；`2026-02-30` 非法日期进异常清单。
 测试数据在 `testdata/`（电商订单 / 财务流水 / 历史数据迁移，均为虚构数据）。
 
@@ -103,9 +114,11 @@ moon run cmd/main -- testdata/orders.csv \
 - 不做 AI 猜测清洗、模糊匹配（同键冲突一律保留待人工确认）；
 - 日期只接受 `YYYY-MM-DD`、`YYYY/MM/DD`、`YYYY年M月D日`，不猜测其他格式；
 - 金额只接受人民币写法（可选 `￥`/`¥`/`CNY`、千分位、至多两位小数），
-  科学计数法和三位小数判异常；
-- 自带最小 RFC 4180 解析器（引号、字段内逗号/换行、双引号转义、CRLF、BOM），
-  无第三方依赖；
+  千分位分组必须合法（`1,23`、`12,34,567` 判异常），科学计数法和
+  三位小数判异常；
+- 自带严格 RFC 4180 解析器（引号、字段内逗号/换行、双引号转义、CRLF、BOM），
+  未闭合引号、未加引号字段中的引号、闭引号后额外字符直接报错终止，
+  不静默吞行；无第三方依赖；
 - 单主键分组（不支持复合主键）；主键为空、列数与表头不符的行进异常清单；
 - 全量读入内存处理，不做超大文件流式；金额整数部分至多 16 位
   （保证定点分不溢出 Int64），超出判异常；
@@ -124,10 +137,11 @@ moon run cmd/main -- testdata/orders.csv \
 ## 开发
 
 ```bash
-moon check
-moon build
-moon test
-moon run cmd/main
+moon check --target all --deny-warn
+moon build --target all
+moon test --target all   # 51 个测试（单元 + 三组场景快照 + 回归）
+moon run cmd/main        # 五行订单演示
+bash scripts/cli_e2e.sh  # CLI 端到端（覆盖保护/同路径/错误不写文件）
 ```
 
 ## 许可证

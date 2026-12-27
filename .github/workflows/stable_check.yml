@@ -12,9 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    continue-on-error: false
     steps:
       - uses: actions/checkout@v4
 
@@ -22,25 +21,55 @@ jobs:
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
 
       - name: moon version
-        run: |
-          moon version --all
+        run: moon version --all
 
       - name: moon update
-        run: |
-          moon update
+        run: moon update
 
       - name: moon check
-        run: moon check --deny-warn
+        run: moon check --target all --deny-warn
 
       - name: format diff
+        shell: bash
         run: |
           moon fmt
           git diff --exit-code
 
+      - name: moon build
+        run: moon build --target all
+
       - name: moon test
-        run: |
-          moon test --target all
+        run: moon test --target all
 
       - name: moon test --release
+        run: moon test --target all --release
+
+      - name: CLI end-to-end
+        shell: bash
         run: |
-          moon test --target all --release
+          moon build --target native
+          BIN=_build/native/debug/build/cmd/main/main.exe bash scripts/cli_e2e.sh
+
+  # macOS runners queue for a long time; keep the signal without letting
+  # it block or fail the whole workflow.
+  check-macos:
+    name: check (macos-latest, advisory)
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: moon update
+        run: moon update
+
+      - name: moon check
+        run: moon check --target all --deny-warn
+
+      - name: moon build
+        run: moon build --target all
+
+      - name: moon test
+        run: moon test --target all
