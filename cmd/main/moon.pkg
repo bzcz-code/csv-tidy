@@ -1,0 +1,5 @@
+// import {
+//   "username/csv-tidy" @lib,
+// }
+
+pkgtype(kind: "executable")
