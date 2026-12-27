@@ -1,5 +1,9 @@
 import {
   "bzcz-code/csv-tidy" @csv_tidy,
+  "moonbitlang/core/env",
+  "moonbitlang/core/async/fs",
 }
 
 pkgtype(kind: "executable")
+
+supported_targets = "-all+wasm+native"
