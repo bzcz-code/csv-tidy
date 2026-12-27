@@ -1,18 +1,27 @@
 ///|
 /// csv-tidy command line tool.
 ///
-/// No arguments: run the built-in four-row e-commerce order demo.
+/// No arguments: run the built-in five-row e-commerce order demo.
 /// With arguments: clean a CSV file and write clean.csv / rejected.csv /
 /// report.json into the output directory.
+///
+/// Safety: the input file may never be one of the outputs; existing
+/// outputs are not overwritten unless --force is given; results are
+/// written to a temporary directory first and only published when all
+/// three files are complete, so a failure leaves originals untouched.
 ///
 /// Usage:
 ///   moon run cmd/main -- <input.csv> --key <主键列名>
 ///     [--date <日期列名>]... [--amount <金额列名>]... [--out <输出目录>]
+///     [--force] [--no-strict]
 fn usage() -> String {
   "用法: csv-tidy <input.csv> --key <主键列名> " +
-  "[--date <日期列名>]... [--amount <金额列名>]... [--out <输出目录>]\n" +
-  "无参数运行内置四行订单演示。--date/--amount 可重复指定多列，" +
-  "--out 默认当前目录。"
+  "[--date <日期列名>]... [--amount <金额列名>]... [--out <输出目录>] " +
+  "[--force] [--no-strict]\n" +
+  "无参数运行内置五行订单演示。--date/--amount 可重复指定多列，" +
+  "--out 默认当前目录。默认不覆盖已有结果文件，--force 才覆盖；" +
+  "输入文件不能与输出文件同路径。--no-strict 关闭严格安全模式" +
+  "（默认开启：主键含非法记录时整组进人工复核）。"
 }
 
 ///|
@@ -20,6 +29,12 @@ fn fail_usage(message : String) -> Unit {
   println("错误: " + message)
   println(usage())
   @env.exit(2)
+}
+
+///|
+fn fail(message : String) -> Unit {
+  println("错误: " + message)
+  @env.exit(1)
 }
 
 ///|
@@ -32,6 +47,88 @@ fn column_index(header : Array[String], name : String) -> Int32 {
     i += 1
   }
   -1
+}
+
+///|
+/// Lexically normalize a path for comparison: unify separators, resolve
+/// `.`/`..` segments, drop trailing slash. Windows drive paths compare
+/// case-insensitively.
+fn normalize_path(path : String) -> String {
+  let mut unified = ""
+  for c in path.to_array() {
+    unified += if c == '\\' { "/" } else { String::from_array([c][:]) }
+  }
+  let absolute = unified.has_prefix("/") ||
+    (unified.length() >= 3 && unified[1:2] == ":/")
+  let parts : Array[String] = []
+  for seg in unified.split("/") {
+    if seg == "" || seg == "." {
+      continue
+    } else if seg == ".." {
+      if parts.length() > 0 && parts[parts.length() - 1] != ".." {
+        parts.pop() |> ignore
+      } else if !absolute {
+        parts.push(seg.to_owned())
+      }
+    } else {
+      parts.push(seg.to_owned())
+    }
+  }
+  let mut out = if unified.has_prefix("/") { "/" } else { "" }
+  let mut i = 0
+  while i < parts.length() {
+    if i > 0 {
+      out += "/"
+    }
+    out += parts[i]
+    i += 1
+  }
+  if out == "" {
+    out = "."
+  }
+  // Windows paths are case-insensitive.
+  if out.length() >= 2 && out[1:2] == ":" {
+    out = out.to_lower()
+  }
+  out
+}
+
+///|
+/// Canonical form for same-file comparison: realpath when the path
+/// exists, otherwise realpath of the parent plus the file name,
+/// otherwise lexical normalization against the current directory.
+async fn canonical(path : String) -> String {
+  let resolved = @fs.realpath(path) catch { _ => "" }
+  if resolved != "" {
+    return normalize_path(resolved)
+  }
+  let norm = normalize_path(path)
+  let mut slash = -1
+  let chars = norm.to_array()
+  let mut i = 0
+  while i < chars.length() {
+    if chars[i] == '/' {
+      slash = i
+    }
+    i += 1
+  }
+  if slash > 0 {
+    let parent = norm[:slash].to_owned()
+    let name = norm[slash + 1:].to_owned()
+    let parent_real = @fs.realpath(parent) catch { _ => "" }
+    if parent_real != "" {
+      return normalize_path(parent_real + "/" + name)
+    }
+  }
+  match @env.current_dir() {
+    Some(cwd) =>
+      if norm.has_prefix("/") || (norm.length() >= 3 && norm[1:2] == ":/") {
+        norm
+      } else {
+        normalize_path(cwd + "/" + norm)
+      }
+    None => norm
+  }
 }
 
 ///|
@@ -60,7 +157,6 @@ fn demo() -> Unit {
 ///|
 async fn main {
   let args = @env.args()
-  // args[0] is the program name when present.
   let argv = if args.length() > 0 { args[1:] } else { args[:] }
   if argv.length() == 0 {
     demo()
@@ -73,6 +169,8 @@ async fn main {
   let mut input_path = ""
   let mut key_name = ""
   let mut out_dir = "."
+  let mut force = false
+  let mut strict = true
   let date_names : Array[String] = []
   let amount_names : Array[String] = []
   let mut i = 0
@@ -93,6 +191,12 @@ async fn main {
         out_dir = value
       }
       i += 2
+    } else if arg == "--force" {
+      force = true
+      i += 1
+    } else if arg == "--no-strict" {
+      strict = false
+      i += 1
     } else if arg.has_prefix("--") {
       fail_usage("未知参数: " + arg)
       i += 1
@@ -112,16 +216,35 @@ async fn main {
   }
   let content = @fs.read_text(input_path) catch {
     _ => {
-      println("错误: 无法读取输入文件: " + input_path)
-      @env.exit(1)
+      fail("无法读取输入文件: " + input_path)
+      ""
     }
   }
-  let rows = @csv_tidy.parse_csv(content)
+  let rows = match @csv_tidy.try_parse_csv(content) {
+    Ok(rows) => rows
+    Err(message) => {
+      fail(message + "（文件: " + input_path + "）")
+      []
+    }
+  }
   if rows.length() == 0 {
-    println("错误: 输入文件为空或没有表头: " + input_path)
-    @env.exit(1)
+    fail("输入文件为空或没有表头: " + input_path)
   }
   let header = rows[0]
+  // Duplicate header names would make name-based mapping ambiguous.
+  let mut a = 0
+  while a < header.length() {
+    let mut b = a + 1
+    while b < header.length() {
+      if @csv_tidy.trim_field(header[a]) == @csv_tidy.trim_field(header[b]) {
+        fail(
+          "表头存在同名列「" + @csv_tidy.trim_field(header[a]) + "」",
+        )
+      }
+      b += 1
+    }
+    a += 1
+  }
   let key_column = column_index(header, key_name)
   if key_column < 0 {
     fail_usage("主键列不存在: " + key_name)
@@ -146,32 +269,106 @@ async fn main {
     key_column,
     date_columns,
     amount_columns,
-    strict_safe_mode: true,
+    strict_safe_mode: strict,
   }
   let result = @csv_tidy.clean_csv(content, config)
+  if result.error != "" {
+    fail(result.error)
+  }
   @fs.mkdir(out_dir, recursive=true, allow_existing=true) catch {
-    _ => {
-      println("错误: 无法创建输出目录: " + out_dir)
-      @env.exit(1)
+    _ => fail("无法创建输出目录: " + out_dir)
+  }
+  let sep = if out_dir.has_suffix("/") || out_dir.has_suffix("\\") {
+    ""
+  } else {
+    "/"
+  }
+  let names = ["clean.csv", "rejected.csv", "report.json"]
+  let contents = [
+    @csv_tidy.clean_csv_text(result),
+    @csv_tidy.rejected_csv_text(result),
+    @csv_tidy.report_json(result),
+  ]
+  let outputs = names.map(fn(name) { out_dir + sep + name })
+  // The input file must never be overwritten by an output.
+  let input_canon = canonical(input_path)
+  for output in outputs {
+    if canonical(output) == input_canon {
+      fail("输入文件与输出文件同路径，拒绝覆盖: " + output)
     }
   }
-  let sep = if out_dir.has_suffix("/") { "" } else { "/" }
-  try {
-    @fs.write_text(
-      out_dir + sep + "clean.csv",
-      @csv_tidy.clean_csv_text(result),
-    )
-    @fs.write_text(
-      out_dir + sep + "rejected.csv",
-      @csv_tidy.rejected_csv_text(result),
-    )
-    @fs.write_text(out_dir + sep + "report.json", @csv_tidy.report_json(result))
-  } catch {
-    _ => {
-      println("错误: 无法写入输出目录: " + out_dir)
-      @env.exit(1)
+  if !force {
+    for output in outputs {
+      if @fs.exists(output) {
+        fail(
+          "输出文件已存在，默认不覆盖（加 --force 才覆盖）: " +
+          output,
+        )
+      }
     }
   }
+  // Write all three files into a temp dir inside the output dir first;
+  // publish only when every file is complete.
+  let tmp_dir = out_dir + sep + ".csv-tidy-tmp-" + @env.now().to_string()
+  @fs.mkdir(tmp_dir) catch {
+    _ => fail("无法创建临时目录: " + tmp_dir)
+  }
+  let mut write_ok = true
+  let mut k = 0
+  while k < names.length() {
+    @fs.write_text(tmp_dir + "/" + names[k], contents[k]) catch {
+      _ => write_ok = false
+    }
+    k += 1
+  }
+  if !write_ok {
+    @fs.remove(tmp_dir, recursive=true, allow_missing=true)
+    fail("写入临时文件失败，原有文件未改动")
+  }
+  // Publish with rollback: back up existing outputs first (force mode),
+  // restore them if any rename fails.
+  let backed_up : Array[Bool] = [false, false, false]
+  let published : Array[Bool] = [false, false, false]
+  let mut publish_ok = true
+  k = 0
+  while k < names.length() && publish_ok {
+    if @fs.exists(outputs[k]) {
+      @fs.rename(outputs[k], tmp_dir + "/backup-" + names[k]) catch {
+        _ => publish_ok = false
+      }
+      if publish_ok {
+        backed_up[k] = true
+      }
+    }
+    k += 1
+  }
+  k = 0
+  while k < names.length() && publish_ok {
+    @fs.rename(tmp_dir + "/" + names[k], outputs[k]) catch {
+      _ => publish_ok = false
+    }
+    if publish_ok {
+      published[k] = true
+    }
+    k += 1
+  }
+  if !publish_ok {
+    k = 0
+    while k < names.length() {
+      if published[k] {
+        @fs.remove(outputs[k], allow_missing=true)
+      }
+      if backed_up[k] {
+        @fs.rename(tmp_dir + "/backup-" + names[k], outputs[k]) catch {
+          _ => ()
+        }
+      }
+      k += 1
+    }
+    @fs.remove(tmp_dir, recursive=true, allow_missing=true)
+    fail("发布结果文件失败，已回滚原有文件")
+  }
+  @fs.remove(tmp_dir, recursive=true, allow_missing=true)
   let rep = result.report
   println(
     "完成: 输入 " +

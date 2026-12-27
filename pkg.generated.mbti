@@ -24,6 +24,8 @@ pub fn report_json(CleanResult) -> String
 
 pub fn trim_field(String) -> String
 
+pub fn try_parse_csv(String) -> Result[Array[Array[String]], String]
+
 // Errors
 
 // Types and methods
@@ -42,6 +44,7 @@ pub(all) struct CleanConfig {
   key_column : Int32
   date_columns : Array[Int32]
   amount_columns : Array[Int32]
+  strict_safe_mode : Bool
 }
 
 #derive(Eq)
@@ -50,6 +53,7 @@ pub(all) struct CleanResult {
   clean : Array[CleanRow]
   rejected : Array[RejectedRow]
   report : Report
+  error : String
 }
 
 #derive(Eq)
@@ -64,6 +68,7 @@ pub(all) struct RejectedRow {
   row : Int32
   fields : Array[String]
   code : String
+  codes : Array[String]
   reason : String
 }
 
