@@ -299,3 +299,12 @@ test "distinct keys all clean in order" {
   assert_eq(r.clean[0].fields[0], "B2")
   assert_eq(r.clean[1].fields[0], "A1")
 }
+
+///|
+test "amount overflow guard" {
+  assert_eq(
+    @csv_tidy.parse_amount_cents("9999999999999999.99"),
+    Some(999999999999999999L),
+  )
+  assert_eq(@csv_tidy.parse_amount_cents("99999999999999999.99"), None)
+}

@@ -314,6 +314,10 @@ pub fn parse_amount_cents(raw : String) -> Int64? {
   if int_digits.length() == 0 || frac_digits.length() > 2 {
     return None
   }
+  // Cap at 16 yuan digits so cents always fits Int64 without overflow.
+  if int_digits.length() > 16 {
+    return None
+  }
   if seen_dot && frac_digits.length() == 0 {
     return None
   }
