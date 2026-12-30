@@ -25,7 +25,7 @@ csv-tidy 的原则是**安全清洗**：
 moon add bzcz-code/csv-tidy
 ```
 
-（已发布到 mooncakes.io，也可直接克隆本仓库使用。）
+（已发布到 mooncakes.io，当前版本 0.1.1，也可直接克隆本仓库使用。）
 
 ## 使用
 
