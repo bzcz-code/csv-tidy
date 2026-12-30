@@ -1,0 +1,5 @@
+import {
+  "bzcz-code/csv-tidy" @csv_tidy,
+}
+
+pkgtype(kind: "executable")

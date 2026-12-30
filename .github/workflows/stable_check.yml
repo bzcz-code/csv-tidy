@@ -44,6 +44,9 @@ jobs:
       - name: moon test --release
         run: moon test --target all --release
 
+      - name: library example
+        run: moon run examples/library --target native
+
       - name: CLI end-to-end
         shell: bash
         run: |

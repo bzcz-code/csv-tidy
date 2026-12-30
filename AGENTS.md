@@ -1,53 +1,27 @@
-# Project Agents.md Guide
+# csv-tidy 开发说明
 
-This is a [MoonBit](https://docs.moonbitlang.com) project.
+MoonBit 项目（moonc ≥ 1.0.0-rc3）。核心库在根目录
+（`csv-tidy.mbt` 解析/规范化，`clean.mbt` 清洗决策与三件套输出），
+CLI 在 `cmd/main`，库调用示例在 `examples/library`。
 
-You can browse and install extra skills here:
-<https://github.com/moonbitlang/skills>
+## 常用命令
 
-## Project Structure
+```bash
+moon check --target all --deny-warn
+moon build --target all
+moon test --target all          # 含属性测试与三组场景快照
+moon test --target all --release
+moon run examples/library       # 库示例
+moon run cmd/main               # CLI 五行订单演示
+bash scripts/cli_e2e.sh         # CLI 端到端（需先 build native 或设 BIN）
+moon fmt                        # 提交前格式化，CI 检查 fmt diff
+moon info                       # 公开 API 变更后更新 .mbti
+```
 
-- MoonBit packages are organized per directory; each directory contains a
-  `moon.pkg` file listing its dependencies. Each package has its files and
-  blackbox test files (ending in `_test.mbt`) and whitebox test files (ending in
-  `_wbtest.mbt`).
+## 约定
 
-- In the toplevel directory, there is a `moon.mod` file listing module
-  metadata.
-
-## Coding convention
-
-- MoonBit code is organized in block style, each block is separated by `///|`,
-  the order of each block is irrelevant. In some refactorings, you can process
-  block by block independently.
-
-- Try to keep deprecated blocks in file called `deprecated.mbt` in each
-  directory.
-
-## Tooling
-
-- `moon fmt` is used to format your code properly.
-
-- `moon ide` provides project navigation helpers like `peek-def`, `outline`, and
-  `find-references`. See $moonbit-agent-guide for details.
-
-- `moon info` is used to update the generated interface of the package, each
-  package has a generated interface file `.mbti`, it is a brief formal
-  description of the package. If nothing in `.mbti` changes, this means your
-  change does not bring the visible changes to the external package users, it is
-  typically a safe refactoring.
-
-- In the last step, run `moon info && moon fmt` to update the interface and
-  format the code. Check the diffs of `.mbti` file to see if the changes are
-  expected.
-
-- Run `moon test` to check tests pass. MoonBit supports snapshot testing; when
-  changes affect outputs, run `moon test --update` to refresh snapshots.
-
-- Prefer `assert_eq` or `assert_true(pattern is Pattern(...))` for results that
-  are stable or very unlikely to change. For snapshot tests that record
-  structured debugging output, derive `Debug` and use `debug_inspect`, rather
-  than deriving `Show` for debugging. For solid, well-defined results (e.g.
-  scientific computations), prefer assertion tests. You can use
-  `moon coverage analyze > uncovered.log` to see which parts of your code are
-  not covered by tests.
+- 安全语义优先：不猜测修正、不静默丢行、冲突整组保留、
+  严格模式下异常传播到整个主键组。改动这些语义必须加回归测试。
+- 金额全程 Int64 定点分，不用浮点；主键按字符串保真。
+- 代码块以 `///|` 分隔；测试文件 `_test.mbt`，属性测试用固定种子。
+- 设计取舍见 `docs/design.md`；能力边界同步更新 README。

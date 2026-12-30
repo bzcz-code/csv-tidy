@@ -104,6 +104,7 @@ moon run cmd/main -- testdata/orders.csv \
 
 ## 示例
 
+`moon run examples/library` 运行库调用示例（内存中的订单导出 → 三件套输出，CI 中实际运行）；
 `moon run cmd/main` 运行五行订单场景：`000123` 两行规范化后一致安全合并；
 `000124` 两行金额冲突整组保留；`2026-02-30` 非法日期进异常清单。
 测试数据在 `testdata/`（电商订单 / 财务流水 / 历史数据迁移，均为虚构数据）。
@@ -119,7 +120,10 @@ moon run cmd/main -- testdata/orders.csv \
 - 自带严格 RFC 4180 解析器（引号、字段内逗号/换行、双引号转义、CRLF、BOM），
   未闭合引号、未加引号字段中的引号、闭引号后额外字符直接报错终止，
   不静默吞行；无第三方依赖；
-- 单主键分组（不支持复合主键）；主键为空、列数与表头不符的行进异常清单；
+- 单主键分组（不支持复合主键）；主键为空、列数与表头不符的行进异常清单，
+  严格模式下只要主键可识别，该主键整组进人工复核（少列/多列同样触发）；
+- rejected.csv 为保持矩形，多出的列用 `|` 拼进最后一个原始列
+  （原始字段本身含 `|` 时导出文本不可唯一还原，库返回的异常对象保留原字段）；
 - 全量读入内存处理，不做超大文件流式；金额整数部分至多 16 位
   （保证定点分不溢出 Int64），超出判异常；
 - 只做 UTF-8 文本；GBK 等旧编码导出文件需先转码；
@@ -139,7 +143,7 @@ moon run cmd/main -- testdata/orders.csv \
 ```bash
 moon check --target all --deny-warn
 moon build --target all
-moon test --target all   # 51 个测试（单元 + 三组场景快照 + 回归）
+moon test --target all   # 62 个测试（单元 + 三组场景快照 + 回归 + 属性测试）
 moon run cmd/main        # 五行订单演示
 bash scripts/cli_e2e.sh  # CLI 端到端（覆盖保护/同路径/错误不写文件）
 ```
