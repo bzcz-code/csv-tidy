@@ -73,23 +73,34 @@ check "no clean.csv on config error" test ! -f "$WORK/overlap/clean.csv"
 run_cli testdata/orders.csv $ARGS --out "$WORK/fx-orders" >"$WORK/logfx1" 2>&1
 check "orders exit 0" test $? -eq 0
 check "orders counts 8/2/1/5" grep -q "输入 8 行，干净 2 行，合并 1 行，异常/冲突 5 行" "$WORK/logfx1"
-check "orders clean row 000123" grep -q "^000123,2026-12-27,1299.00,小明,已付款$" "$WORK/fx-orders/clean.csv"
-check "orders clean row 000128" grep -q "^000128,2026-12-28,66.60,小赵,已付款$" "$WORK/fx-orders/clean.csv"
-check "orders report json counts" grep -q '"clean_rows": 2' "$WORK/fx-orders/report.json"
+check "orders clean row 000123" grep -Fxq "000123,2026-12-27,1299.00,小明,已付款" "$WORK/fx-orders/clean.csv"
+check "orders clean row 000128" grep -Fxq "000128,2026-12-28,66.60,小赵,已付款" "$WORK/fx-orders/clean.csv"
 run_cli testdata/finance.csv --key 流水号 --date 交易日期 --amount 金额 --out "$WORK/fx-finance" >"$WORK/logfx2" 2>&1
 check "finance exit 0" test $? -eq 0
 check "finance counts 8/2/1/5" grep -q "输入 8 行，干净 2 行，合并 1 行，异常/冲突 5 行" "$WORK/logfx2"
-check "finance clean TX0001" grep -q "^TX0001,2026-12-01,1000.00,货款,62220001$" "$WORK/fx-finance/clean.csv"
-check "finance clean TX0002 negative" grep -q "^TX0002,2026-12-02,-250.50,退款,62220002$" "$WORK/fx-finance/clean.csv"
+check "finance clean TX0001" grep -Fxq "TX0001,2026-12-01,1000.00,货款,62220001" "$WORK/fx-finance/clean.csv"
+check "finance clean TX0002 negative" grep -Fxq "TX0002,2026-12-02,-250.50,退款,62220002" "$WORK/fx-finance/clean.csv"
 run_cli testdata/migration.csv --key 客户编号 --date 注册日期 --amount 余额 --out "$WORK/fx-migration" >"$WORK/logfx3" 2>&1
 check "migration exit 0" test $? -eq 0
 check "migration counts 8/3/1/4" grep -q "输入 8 行，干净 3 行，合并 1 行，异常/冲突 4 行" "$WORK/logfx3"
-check "migration clean C001" grep -q '^C001,2020-01-05,100.00,珠海,"老客户,已迁移"$' "$WORK/fx-migration/clean.csv"
+check "migration clean C001" grep -Fxq 'C001,2020-01-05,100.00,珠海,"老客户,已迁移"' "$WORK/fx-migration/clean.csv"
 check "migration rejected rows" test "$(wc -l < "$WORK/fx-migration/rejected.csv")" -eq 5
+
+report_counts() {
+  grep -Fxq '  "input_rows": 8,' "$1" &&
+    grep -Fxq "  \"clean_rows\": $2," "$1" &&
+    grep -Fxq '  "merged_rows": 1,' "$1" &&
+    grep -Fxq "  \"rejected_rows\": $3," "$1"
+}
+check "orders report counts" report_counts "$WORK/fx-orders/report.json" 2 5
+check "finance report counts" report_counts "$WORK/fx-finance/report.json" 2 5
+check "migration report counts" report_counts "$WORK/fx-migration/report.json" 3 4
 
 # 9. A directory named like an output is never moved/deleted, even --force.
 mkdir -p "$WORK/dirout/clean.csv"
 echo "precious" > "$WORK/dirout/clean.csv/keep.txt"
+run_cli "$WORK/orders.csv" $ARGS --out "$WORK/dirout" >"$WORK/log9a" 2>&1
+check "directory refused without --force" test $? -eq 1
 run_cli "$WORK/orders.csv" $ARGS --out "$WORK/dirout" --force >"$WORK/log9" 2>&1
 check "directory output refused with --force" test $? -ne 0
 check "directory output intact" test -f "$WORK/dirout/clean.csv/keep.txt"
@@ -108,6 +119,16 @@ else
   echo "skip: cannot create symlink on this platform"
 fi
 
+# Two default writers may not both claim the same destination.
+run_cli "$WORK/orders.csv" $ARGS --out "$WORK/shared" >"$WORK/logA" 2>&1 &
+pid=$!
+run_cli testdata/finance.csv --key 流水号 --out "$WORK/shared" >"$WORK/logB" 2>&1
+b=$?
+wait "$pid"
+a=$?
+check "one writer succeeds" test "$((a + b))" -eq 1
+if [ "$a" -eq 0 ]; then winner=订单号; else winner=流水号; fi
+check "winner owns clean.csv" grep -q "^$winner," "$WORK/shared/clean.csv"
 
 # 11. Demo mode runs.
 run_cli >"$WORK/log8" 2>&1

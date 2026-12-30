@@ -8,7 +8,7 @@
 /// Safety: the input file may never be one of the outputs; existing
 /// outputs are not overwritten unless --force is given; results are
 /// written to a temporary directory first and only published when all
-/// three files are complete, so a failure leaves originals untouched.
+/// three files are complete. Incomplete rollback keeps the backups.
 ///
 /// Usage:
 ///   moon run cmd/main -- <input.csv> --key <主键列名>
@@ -135,10 +135,11 @@ async fn canonical(path : String) -> String {
 /// Classify an output path without following symlinks. Only a regular
 /// file may ever be backed up and replaced; directories, symlinks and
 /// special files are refused outright (even with --force), so a stray
-/// `clean.csv/` directory can never be moved away and deleted.
+/// `clean.csv/` directory is not recursively discarded with backups.
 async fn output_kind(path : String) -> String {
   let kind = @fs.kind(path, follow_symlink=false) catch {
-    _ => return "missing"
+    @os_error.OsError(NotFound, ..) => return "missing"
+    _ => return "unknown"
   }
   match kind {
     Regular => "regular"
@@ -294,12 +295,7 @@ async fn main {
   }
   let out_kind = output_kind(out_dir)
   if out_kind != "missing" && out_kind != "directory" {
-    fail(
-      "输出目录路径已存在且不是目录（" +
-      out_kind +
-      "）: " +
-      out_dir,
-    )
+    fail("无法确认输出路径为目录（" + out_kind + "）: " + out_dir)
   }
   @fs.mkdir(out_dir, recursive=true, allow_existing=true) catch {
     _ => fail("无法创建输出目录: " + out_dir)
@@ -330,7 +326,7 @@ async fn main {
     let kind = output_kind(output)
     if kind != "missing" && kind != "regular" {
       fail(
-        "输出路径已存在且不是普通文件（" +
+        "无法确认输出路径为普通文件（" +
         kind +
         "），拒绝覆盖: " +
         output,
@@ -367,20 +363,26 @@ async fn main {
   let published : Array[Bool] = [false, false, false]
   let mut publish_ok = true
   k = 0
-  while k < names.length() && publish_ok {
-    if @fs.exists(outputs[k]) {
-      @fs.rename(outputs[k], tmp_dir + "/backup-" + names[k]) catch {
+  while force && k < names.length() && publish_ok {
+    let kind = output_kind(outputs[k])
+    if kind == "regular" {
+      let backup = tmp_dir + "/backup-" + names[k]
+      @fs.rename(outputs[k], backup, replace=false) catch {
         _ => publish_ok = false
       }
       if publish_ok {
         backed_up[k] = true
+        // Never recursively discard a directory moved during a type change.
+        publish_ok = output_kind(backup) == "regular"
       }
+    } else if kind != "missing" {
+      publish_ok = false
     }
     k += 1
   }
   k = 0
   while k < names.length() && publish_ok {
-    @fs.rename(tmp_dir + "/" + names[k], outputs[k]) catch {
+    @fs.rename(tmp_dir + "/" + names[k], outputs[k], replace=false) catch {
       _ => publish_ok = false
     }
     if publish_ok {
@@ -401,7 +403,7 @@ async fn main {
         }
       }
       if backed_up[k] {
-        @fs.rename(tmp_dir + "/backup-" + names[k], outputs[k]) catch {
+        @fs.rename(tmp_dir + "/backup-" + names[k], outputs[k], replace=false) catch {
           _ => rollback_ok = false
         }
       }

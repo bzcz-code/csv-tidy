@@ -11,7 +11,8 @@ struct Rng {
 ///|
 fn Rng::next(self : Rng, bound : Int32) -> Int32 {
   self.state = (self.state * 1103515245L + 12345L) % 2147483648L
-  (self.state % bound.to_int64()).to_int()
+  // Scale the full state so consecutive mod-4 choices are not coupled.
+  (self.state * bound.to_int64() / 2147483648L).to_int()
 }
 
 ///|
@@ -29,7 +30,7 @@ test "property: row conservation and idempotence on generated orders" {
   let rng : Rng = { state: 20261231L, }
   let keys = ["0001", "0002", "0003", "0010"]
   let dates = ["2026-12-27", "2026/12/27", "2026年12月27日", "2026-02-30"]
-  let amounts = ["100", "100.00", "￥1,299.00", "88.5", "abc", ""]
+  let amounts = ["100", "100.00", "\"￥1,299.00\"", "88.5", "abc", ""]
   let mut iter = 0
   while iter < 300 {
     let n = rng.next(12)
@@ -40,11 +41,7 @@ test "property: row conservation and idempotence on generated orders" {
         "," +
         dates[rng.next(4)] +
         "," +
-        (if rng.next(6) == 2 {
-          "\"￥1,299.00\""
-        } else {
-          amounts[rng.next(6)]
-        }) +
+        amounts[rng.next(6)] +
         ",x\n"
       i += 1
     }
@@ -56,6 +53,8 @@ test "property: row conservation and idempotence on generated orders" {
     )
     // Idempotence: cleaning the clean output changes nothing.
     let again = @csv_tidy.clean_csv(@csv_tidy.clean_csv_text(r), prop_cfg())
+    assert_eq(again.error, "")
+    assert_eq(again.report.changes.length(), 0)
     assert_eq(again.report.clean_rows, r.report.clean_rows)
     assert_eq(again.report.merged_rows, 0)
     assert_eq(again.report.rejected_rows, 0)
@@ -93,7 +92,7 @@ test "property: strict mode isolates group with any malformed row" {
   while iter < 200 {
     let key = "K" + rng.next(10000).to_string()
     let amt = rng.next(10000).to_string()
-    // Valid duplicates plus one short row and one invalid-amount row.
+    // Valid duplicates plus one short row.
     let input = "订单号,日期,金额\n" +
       key +
       ",2026-12-27," +

@@ -2,6 +2,7 @@ import {
   "bzcz-code/csv-tidy" @csv_tidy,
   "moonbitlang/core/env",
   "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/os_error",
 }
 
 pkgtype(kind: "executable")
