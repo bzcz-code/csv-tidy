@@ -173,6 +173,15 @@ pub fn clean_csv(input : String, config : CleanConfig) -> CleanResult {
     let raw = rows[r]
     let row_no = r
     if raw.length() != header.length() {
+      // A malformed row still taints its key group in strict safe mode
+      // when the key column is present and identifiable; otherwise the
+      // valid records of that key would auto-merge around the bad row.
+      if config.key_column < raw.length() {
+        let key = trim_field(raw[config.key_column])
+        if key != "" {
+          tainted.set(key, true)
+        }
+      }
       rejected.push({
         row: row_no,
         fields: raw,

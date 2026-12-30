@@ -180,3 +180,52 @@ test "json escape via rejected reason control char" {
   assert_true(json.contains("\\u0002"))
   assert_true(!json.contains("\u{02}"))
 }
+
+///|
+test "strict mode: short row taints its key group" {
+  let input = "订单号,日期,金额\n000123,2026-12-27,100\n000123,2026-12-27,100\n000123,2026-12-27\n"
+  let r = @csv_tidy.clean_csv(input, cfg())
+  assert_eq(r.report.clean_rows, 0)
+  assert_eq(r.report.merged_rows, 0)
+  assert_eq(r.report.rejected_rows, 3)
+}
+
+///|
+test "strict mode: long row taints its key group" {
+  let input = "订单号,日期,金额\n000123,2026-12-27,100\n000123,2026-12-27,100,extra\n"
+  let r = @csv_tidy.clean_csv(input, cfg())
+  assert_eq(r.report.clean_rows, 0)
+  assert_eq(r.report.rejected_rows, 2)
+}
+
+///|
+test "strict mode: row too short to contain key does not taint others" {
+  // Key column is index 2 here; the malformed row has only 2 fields, so
+  // its key is unidentifiable and must not block unrelated groups.
+  let config : @csv_tidy.CleanConfig = {
+    key_column: 2,
+    date_columns: [0],
+    amount_columns: [1],
+    strict_safe_mode: true,
+  }
+  let input = "日期,金额,订单号\n2026-12-27,100,000123\n2026-12-27,100\n"
+  let r = @csv_tidy.clean_csv(input, config)
+  assert_eq(r.report.clean_rows, 1)
+  assert_eq(r.report.rejected_rows, 1)
+  assert_eq(r.rejected[0].code, "column_count")
+}
+
+///|
+test "non-strict mode: malformed row does not block valid group" {
+  let loose : @csv_tidy.CleanConfig = {
+    key_column: 0,
+    date_columns: [1],
+    amount_columns: [2],
+    strict_safe_mode: false,
+  }
+  let input = "订单号,日期,金额\n000123,2026-12-27,100\n000123,2026-12-27,100\n000123,2026-12-27\n"
+  let r = @csv_tidy.clean_csv(input, loose)
+  assert_eq(r.report.clean_rows, 1)
+  assert_eq(r.report.merged_rows, 1)
+  assert_eq(r.report.rejected_rows, 1)
+}
