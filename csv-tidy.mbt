@@ -420,11 +420,15 @@ pub fn parse_amount_cents(raw : String) -> Int64? {
 ///|
 /// Format integer cents as a standard two-decimal amount: 129900 -> "1299.00".
 pub fn format_amount_cents(cents : Int64) -> String {
+  // Split before taking absolute values: -Int64::MIN is not
+  // representable, but MIN / 100 and MIN % 100 both are, so the full
+  // Int64 range formats correctly.
   let neg = cents < 0L
-  let abs = if neg { -cents } else { cents }
-  let yuan = abs / 100L
-  let fen = (abs % 100L).to_int()
-  (if neg { "-" } else { "" }) + yuan.to_string() + "." + pad2(fen)
+  let yuan = cents / 100L
+  let fen = (cents % 100L).to_int()
+  let yuan_abs = if yuan < 0L { -yuan } else { yuan }
+  let fen_abs = if fen < 0 { -fen } else { fen }
+  (if neg { "-" } else { "" }) + yuan_abs.to_string() + "." + pad2(fen_abs)
 }
 
 ///|
