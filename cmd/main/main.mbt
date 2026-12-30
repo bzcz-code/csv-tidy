@@ -132,6 +132,23 @@ async fn canonical(path : String) -> String {
 }
 
 ///|
+/// Classify an output path without following symlinks. Only a regular
+/// file may ever be backed up and replaced; directories, symlinks and
+/// special files are refused outright (even with --force), so a stray
+/// `clean.csv/` directory can never be moved away and deleted.
+async fn output_kind(path : String) -> String {
+  let kind = @fs.kind(path, follow_symlink=false) catch {
+    _ => return "missing"
+  }
+  match kind {
+    Regular => "regular"
+    Directory => "directory"
+    SymLink => "symlink"
+    _ => "special"
+  }
+}
+
+///|
 fn demo() -> Unit {
   let input = "订单号,下单日期,金额,买家,状态\n" +
     "000123,2026年12月27日,\"￥1,299.00\",小明,已付款\n" +
@@ -275,6 +292,15 @@ async fn main {
   if result.error != "" {
     fail(result.error)
   }
+  let out_kind = output_kind(out_dir)
+  if out_kind != "missing" && out_kind != "directory" {
+    fail(
+      "输出目录路径已存在且不是目录（" +
+      out_kind +
+      "）: " +
+      out_dir,
+    )
+  }
   @fs.mkdir(out_dir, recursive=true, allow_existing=true) catch {
     _ => fail("无法创建输出目录: " + out_dir)
   }
@@ -297,14 +323,24 @@ async fn main {
       fail("输入文件与输出文件同路径，拒绝覆盖: " + output)
     }
   }
-  if !force {
-    for output in outputs {
-      if @fs.exists(output) {
-        fail(
-          "输出文件已存在，默认不覆盖（加 --force 才覆盖）: " +
-          output,
-        )
-      }
+  // Type-check every output before touching anything: only regular
+  // files may be replaced; directories/symlinks/special files are
+  // refused even with --force.
+  for output in outputs {
+    let kind = output_kind(output)
+    if kind != "missing" && kind != "regular" {
+      fail(
+        "输出路径已存在且不是普通文件（" +
+        kind +
+        "），拒绝覆盖: " +
+        output,
+      )
+    }
+    if !force && kind == "regular" {
+      fail(
+        "输出文件已存在，默认不覆盖（加 --force 才覆盖）: " +
+        output,
+      )
     }
   }
   // Write all three files into a temp dir inside the output dir first;
@@ -353,22 +389,43 @@ async fn main {
     k += 1
   }
   if !publish_ok {
+    // Roll back, but never silently drop a backup: if restoring (or
+    // removing a half-published file) fails, keep the temp directory
+    // and tell the user exactly where the originals are.
+    let mut rollback_ok = true
     k = 0
     while k < names.length() {
       if published[k] {
-        @fs.remove(outputs[k], allow_missing=true)
+        @fs.remove(outputs[k], allow_missing=true) catch {
+          _ => rollback_ok = false
+        }
       }
       if backed_up[k] {
         @fs.rename(tmp_dir + "/backup-" + names[k], outputs[k]) catch {
-          _ => ()
+          _ => rollback_ok = false
         }
       }
       k += 1
     }
-    @fs.remove(tmp_dir, recursive=true, allow_missing=true)
-    fail("发布结果文件失败，已回滚原有文件")
+    if rollback_ok {
+      @fs.remove(tmp_dir, recursive=true, allow_missing=true) catch {
+        _ => ()
+      }
+      fail("发布结果文件失败，已回滚原有文件")
+    } else {
+      fail(
+        "发布结果文件失败且回滚未完全成功，原有文件备份保留在: " +
+        tmp_dir +
+        "（backup-* 文件），请手动恢复",
+      )
+    }
   }
-  @fs.remove(tmp_dir, recursive=true, allow_missing=true)
+  @fs.remove(tmp_dir, recursive=true, allow_missing=true) catch {
+    _ =>
+      println(
+        "警告: 临时目录清理失败，旧文件备份仍在: " + tmp_dir,
+      )
+  }
   let rep = result.report
   println(
     "完成: 输入 " +
